@@ -35,7 +35,7 @@ jobs:
     with:
       postgres-db: use-of-force
       localstack-tag: "3"
-      postgres-tag: "16"
+      postgres-tag: "18"
       postgres-username: use-of-force
       postgres-password: use-of-force
       java-version: "25"
