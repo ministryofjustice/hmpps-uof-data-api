@@ -8,6 +8,11 @@
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "all non major Gradle dependencies",
       "groupSlug": "all-gradle-minor-patch"
+    },
+    {
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["postgres"],
+      "allowedVersions": "/^18$/"
     }
   ],
   "ignoreDeps": ["uk.gov.justice.service.hmpps:hmpps-subject-access-request-test-support"],
