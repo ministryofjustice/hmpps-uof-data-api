@@ -30,6 +30,8 @@ spring:
   jpa:
     show-sql: false
     generate-ddl: false
+    properties:
+      hibernate.xml_mapping_enabled: false
     hibernate:
       ddl-auto: none
 
