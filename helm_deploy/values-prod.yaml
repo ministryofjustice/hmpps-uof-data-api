@@ -12,5 +12,8 @@ generic-service:
 # See https://user-guide.cloud-platform.service.justice.gov.uk/documentation/monitoring-an-app/how-to-create-alarms.html#creating-your-own-custom-alerts
 generic-prometheus-alerts:
   alertSeverity: move-a-prisoner-alerts-prod
+  sqsAlertsQueueNames:
+    - "use-of-force-prod-prisoner_event_queue"
+    - "use-of-force-prod-prisoner_event_dlq"
 
 

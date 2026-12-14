@@ -30,11 +30,24 @@ spring:
     locations: classpath:db/migration/
     baseline-on-migrate: true
 
+hmpps.sqs:
+  provider: localstack
+  queues:
+    prisonerevent:
+      queueName: ${random.uuid}
+      dlqName: ${random.uuid}
+      subscribeTopicId: domainevents
+      subscribeFilter: '{"eventType":["prison-offender-events.prisoner.merged"]}'
+      dlqMaxReceiveCount: 1
+  topics:
+    domainevents:
+      arn: arn:aws:sns:eu-west-2:000000000000:${random.uuid}
+
 hmpps:
   sar:
     tests:
       attachments-expected: false
-      expected-flyway-schema-version: 1.3
+      expected-flyway-schema-version: 1.4
       expected-jpa-entity-schema:
         path: /sar/entity-schema.json
       expected-api-response:

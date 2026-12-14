@@ -13,3 +13,8 @@ generic-service:
   env:
     APPLICATIONINSIGHTS_CONFIGURATION_FILE: applicationinsights.dev.json
     API_BASE_URL_OAUTH: https://sign-in-preprod.hmpps.service.justice.gov.uk/auth
+
+generic-prometheus-alerts:
+  sqsAlertsQueueNames:
+    - "use-of-force-preprod-prisoner_event_queue"
+    - "use-of-force-preprod-prisoner_event_dlq"
