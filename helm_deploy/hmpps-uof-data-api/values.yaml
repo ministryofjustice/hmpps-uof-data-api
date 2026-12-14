@@ -4,6 +4,9 @@ generic-service:
 
   replicaCount: 4
 
+  # Service account created in cloud-platform-environments (IR-2238), with read access to the prisoner event queues
+  serviceAccountName: hmpps-uof-data-api
+
   image:
     repository: ghcr.io/ministryofjustice/hmpps-uof-data-api
     tag: app_version # override at deployment time
@@ -39,6 +42,10 @@ generic-service:
     use-of-force:
       UOF_DATA_API_API_CLIENT_ID: "API_CLIENT_ID"
       UOF_DATA_API_API_CLIENT_SECRET: "API_CLIENT_SECRET"
+    sqs-prisoner-event-queue-secret:
+      HMPPS_SQS_QUEUES_PRISONEREVENT_QUEUE_NAME: "sqs_queue_name"
+    sqs-prisoner-event-dlq-secret:
+      HMPPS_SQS_QUEUES_PRISONEREVENT_DLQ_NAME: "sqs_queue_name"
 
 
   allowlist:
@@ -47,4 +54,6 @@ generic-service:
 
 generic-prometheus-alerts:
   targetApplication: hmpps-uof-data-api
+  sqsAlertsOldestThreshold: 10
+  sqsAlertsTotalMessagesThreshold: 1
   alertSeverity: move-a-prisoner-alerts-nonprod

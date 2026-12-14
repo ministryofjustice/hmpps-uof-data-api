@@ -23,6 +23,7 @@ dependencies {
   implementation("org.springframework.boot:spring-boot-starter-webclient")
   implementation("org.springframework.security:spring-security-access")
   implementation("org.springframework.boot:spring-boot-starter-validation")
+  implementation("uk.gov.justice.service.hmpps:hmpps-sqs-spring-boot-starter:7.6.0")
   implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core")
   implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.0")
 
@@ -43,6 +44,7 @@ dependencies {
   testImplementation("org.mockito.kotlin:mockito-kotlin:6.4.0")
   testImplementation("org.springframework.security:spring-security-test")
   testImplementation("org.testcontainers:testcontainers-postgresql:2.0.5")
+  testImplementation("org.testcontainers:testcontainers-localstack:2.0.5")
   runtimeOnly("org.postgresql:postgresql:42.7.15")
 
   runtimeOnly("com.zaxxer:HikariCP")

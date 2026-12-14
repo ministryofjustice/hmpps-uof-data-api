@@ -20,6 +20,17 @@ services:
       - SPRING_DATASOURCE_PASSWORD=use-of-force
       - API_BASE_URL_OAUTH=http://hmpps-auth:8080
 
+  localstack:
+    image: localstack/localstack:3
+    networks:
+      - hmpps
+    container_name: localstack-uof
+    ports:
+      - "4566:4566"
+    environment:
+      - SERVICES=sqs,sns
+      - DEFAULT_REGION=eu-west-2
+
   use-of-force-db:
     image: postgres:18
     networks:
