@@ -4,13 +4,18 @@ import org.assertj.core.api.Assertions.assertThat
 import org.awaitility.Awaitility.await
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean
 import software.amazon.awssdk.services.sns.model.MessageAttributeValue
 import software.amazon.awssdk.services.sns.model.PublishRequest
 import software.amazon.awssdk.services.sqs.model.PurgeQueueRequest
 import software.amazon.awssdk.services.sqs.model.SendMessageRequest
 import uk.gov.justice.digital.hmpps.hmppsuofdataapi.integration.IntegrationTestBaseWithPostgres
+import uk.gov.justice.digital.hmpps.hmppsuofdataapi.service.PrisonerMergeService
 import uk.gov.justice.hmpps.sqs.HmppsQueue
 import uk.gov.justice.hmpps.sqs.HmppsQueueService
 import uk.gov.justice.hmpps.sqs.MissingQueueException
@@ -24,6 +29,9 @@ class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
 
   @Autowired
   private lateinit var jdbcTemplate: JdbcTemplate
+
+  @MockitoSpyBean
+  private lateinit var prisonerMergeService: PrisonerMergeService
 
   private val domainEventsTopic by lazy {
     hmppsQueueService.findByTopicId("domainevents") ?: throw MissingQueueException("domainevents topic not found")
@@ -83,9 +91,26 @@ class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
 
     publishMergeEvent(retained = RETAINED, removed = REMOVED)
 
-    await().atMost(Duration.ofSeconds(10)).untilAsserted { assertQueuesEmpty() }
+    await().atMost(Duration.ofSeconds(10)).untilAsserted {
+      verify(prisonerMergeService).merge(REMOVED, RETAINED)
+      assertQueuesEmpty()
+    }
     assertThat(offenderNoOf(untouched)).isEqualTo(OTHER)
-    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM report_log", Int::class.java)).isZero()
+    assertThat(reportLogCount()).isZero()
+  }
+
+  @Test
+  fun `changes nothing when the removed and retained prison numbers are the same`() {
+    val report = insertReport(offenderNo = RETAINED)
+
+    publishMergeEvent(retained = RETAINED, removed = RETAINED)
+
+    await().atMost(Duration.ofSeconds(10)).untilAsserted {
+      verify(prisonerMergeService).merge(RETAINED, RETAINED)
+      assertQueuesEmpty()
+    }
+    assertThat(offenderNoOf(report)).isEqualTo(RETAINED)
+    assertThat(reportLogCount()).isZero()
   }
 
   @Test
@@ -95,6 +120,7 @@ class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
     sendToQueue(eventType = "prisoner-offender-search.prisoner.updated", retained = RETAINED, removed = REMOVED)
 
     await().atMost(Duration.ofSeconds(10)).untilAsserted { assertQueuesEmpty() }
+    verify(prisonerMergeService, never()).merge(any(), any())
     assertThat(offenderNoOf(report)).isEqualTo(REMOVED)
   }
 
@@ -104,11 +130,39 @@ class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
 
     publishMergeEvent(retained = RETAINED, removed = null)
 
+    awaitOneMessageOnDlq()
+    verify(prisonerMergeService, never()).merge(any(), any())
+    assertThat(offenderNoOf(report)).isEqualTo(REMOVED)
+  }
+
+  @Test
+  fun `sends a merge event without a retained prison number to the dead letter queue`() {
+    val report = insertReport(offenderNo = REMOVED)
+
+    publishMergeEvent(retained = null, removed = REMOVED)
+
+    awaitOneMessageOnDlq()
+    verify(prisonerMergeService, never()).merge(any(), any())
+    assertThat(offenderNoOf(report)).isEqualTo(REMOVED)
+  }
+
+  @Test
+  fun `sends a message that is not JSON to the dead letter queue`() {
+    prisonerEventQueue.sqsClient.sendMessage(
+      SendMessageRequest.builder().queueUrl(prisonerEventQueue.queueUrl).messageBody("not json").build(),
+    ).get()
+
+    awaitOneMessageOnDlq()
+    verify(prisonerMergeService, never()).merge(any(), any())
+  }
+
+  private fun awaitOneMessageOnDlq() {
     await().atMost(Duration.ofSeconds(20)).untilAsserted {
       assertThat(prisonerEventQueue.sqsDlqClient!!.countAllMessagesOnQueue(prisonerEventQueue.dlqUrl!!).get()).isEqualTo(1)
     }
-    assertThat(offenderNoOf(report)).isEqualTo(REMOVED)
   }
+
+  private fun reportLogCount(): Int = jdbcTemplate.queryForObject("SELECT count(*) FROM report_log", Int::class.java)!!
 
   private fun insertReport(offenderNo: String, deleted: Boolean = false): Long = jdbcTemplate.queryForObject(
     """
@@ -127,7 +181,7 @@ class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
     assertThat(prisonerEventQueue.sqsDlqClient!!.countAllMessagesOnQueue(prisonerEventQueue.dlqUrl!!).get()).isZero()
   }
 
-  private fun publishMergeEvent(retained: String, removed: String?) {
+  private fun publishMergeEvent(retained: String?, removed: String?) {
     domainEventsTopic.snsClient.publish(
       PublishRequest.builder()
         .topicArn(domainEventsTopic.arn)
@@ -150,7 +204,7 @@ class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
     ).get()
   }
 
-  private fun domainEvent(eventType: String, retained: String, removed: String?): String = objectMapper.writeValueAsString(
+  private fun domainEvent(eventType: String, retained: String?, removed: String?): String = objectMapper.writeValueAsString(
     mapOf(
       "version" to 1,
       "eventType" to eventType,

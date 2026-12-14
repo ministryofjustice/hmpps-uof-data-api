@@ -1,6 +1,5 @@
 package uk.gov.justice.digital.hmpps.hmppsuofdataapi.listener
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -45,29 +44,23 @@ class PrisonerEventListener(
   }
 }
 
-@JsonIgnoreProperties(ignoreUnknown = true)
 data class SqsMessage(
   @param:JsonProperty("Message") val message: String,
   @param:JsonProperty("MessageAttributes") val messageAttributes: MessageAttributes,
 )
 
-@JsonIgnoreProperties(ignoreUnknown = true)
 data class MessageAttributes(
   val eventType: MessageAttribute,
 )
 
-@JsonIgnoreProperties(ignoreUnknown = true)
 data class MessageAttribute(
   @param:JsonProperty("Value") val value: String,
 )
 
-@JsonIgnoreProperties(ignoreUnknown = true)
 data class DomainEvent(
-  val eventType: String? = null,
   val additionalInformation: AdditionalInformation? = null,
 )
 
-@JsonIgnoreProperties(ignoreUnknown = true)
 data class AdditionalInformation(
   val nomsNumber: String? = null,
   val removedNomsNumber: String? = null,

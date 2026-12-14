@@ -16,6 +16,14 @@ generic-service:
     enabled: true
     host: app-hostname.local # override per environment
     tlsSecretName: use-of-force-cert
+    annotations:
+      # The SQS library's DLQ retry endpoint is for in-cluster housekeeping only
+      nginx.ingress.kubernetes.io/server-snippet: |
+        server_tokens off;
+        location /queue-admin/retry-all-dlqs {
+          deny all;
+          return 401;
+        }
 
   # Environment variables to load into the deployment
   env:
