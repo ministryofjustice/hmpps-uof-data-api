@@ -21,3 +21,14 @@ spring:
 
   jpa:
     show-sql: false
+hmpps.sqs:
+  provider: localstack
+  queues:
+    prisonerevent:
+      queueName: use-of-force-prisoner-event-queue
+      dlqName: use-of-force-prisoner-event-dlq
+      subscribeTopicId: domainevents
+      subscribeFilter: '{"eventType":["prison-offender-events.prisoner.merged"]}'
+  topics:
+    domainevents:
+      arn: arn:aws:sns:eu-west-2:000000000000:hmpps-domain-events

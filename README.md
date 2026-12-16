@@ -14,3 +14,13 @@ use `#manage-safety-dev`. Raise tickets in the `IR` Jira project.
 #### How to sync the project with HMPPS-template-kotlin
 Find out missing commits https://github.com/ministryofjustice/hmpps-template-kotlin/commits/main/ following `sync commit` above.
 Cherry Pick the changes by calling `git cherry-pick <<commit_id>>..<<commit_id>>` if you want to Cherry pick only one commit call `git cherry-pick <<commit_id>>`
+## Prisoner merge events
+
+When NOMIS merges two prisoner records, the service receives `prison-offender-events.prisoner.merged` from the
+HMPPS domain events topic on its own queue (`prisonerevent`, created in cloud-platform-environments). Every report
+for the removed prison number (`additionalInformation.removedNomsNumber`) is moved to the retained one
+(`additionalInformation.nomsNumber`), and each change is written to `report_log` as `REPORT_MODIFIED` with
+`details.reason` set to `PRISONER_MERGED`. A message that cannot be processed goes to the dead letter queue.
+
+Locally, `docker compose up localstack use-of-force-db` provides the queue and the database for the `local` profile.
+The tests start LocalStack themselves unless something is already listening on port 4566.
