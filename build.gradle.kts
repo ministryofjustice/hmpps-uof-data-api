@@ -1,7 +1,7 @@
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
-  id("uk.gov.justice.hmpps.gradle-spring-boot") version "11.1.2"
+  id("uk.gov.justice.hmpps.gradle-spring-boot") version "11.1.5"
   kotlin("plugin.spring") version "2.4.21"
   kotlin("plugin.jpa") version "2.4.21"
   idea
@@ -9,6 +9,14 @@ plugins {
 
 configurations {
   testImplementation { exclude(group = "org.junit.vintage") }
+  named("agentDeps") {
+    resolutionStrategy.eachDependency {
+      if (requested.group == "com.microsoft.azure" && requested.name == "applicationinsights-agent") {
+        useVersion("3.7.11")
+        because("the bundled agent needs Netty 4.2.22.Final for the reported HTTP/3 and QUIC CVEs")
+      }
+    }
+  }
 }
 
 extra["opentelemetry.version"] = "1.67.0" // CVE-2026-118259
