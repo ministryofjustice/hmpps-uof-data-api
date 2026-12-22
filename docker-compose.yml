@@ -21,7 +21,7 @@ services:
       - API_BASE_URL_OAUTH=http://hmpps-auth:8080
 
   localstack:
-    image: localstack/localstack:3
+    image: localstack/localstack:4
     networks:
       - hmpps
     container_name: localstack-uof
