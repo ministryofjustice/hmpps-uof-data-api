@@ -15,6 +15,8 @@ import uk.gov.justice.digital.hmpps.hmppsuofdataapi.SYSTEM_USERNAME
  * A user carries on with their latest report for a prisoner, so after a merge each user can have only one report in
  * progress for the retained prison number. Before the move, any report in progress that would not be the user's
  * latest is closed: marked as deleted and logged, as the UI does when it closes an older draft.
+ *
+ * Changes to reports wait while this runs, so a report started between the close and the move cannot be missed.
  */
 @Service
 class PrisonerMergeService(
@@ -33,6 +35,12 @@ class PrisonerMergeService(
       "retained" to retainedPrisonerNumber,
       "username" to SYSTEM_USERNAME,
     )
+
+    // Waits for changes already under way, then holds back new ones, but not reads, until the merge is committed.
+    // EXCLUSIVE rather than SHARE ROW EXCLUSIVE because the UI selects a report FOR UPDATE before changing it: with the
+    // weaker lock, each could end up waiting for the other. If the lock is not free in time the message is retried.
+    jdbcTemplate.jdbcTemplate.execute("SET LOCAL lock_timeout = '10s'")
+    jdbcTemplate.jdbcTemplate.execute("LOCK TABLE report IN EXCLUSIVE MODE")
 
     // Deleted reports count when finding the latest, as they do in the UI. Only a draft that the merge brings together
     // with a later report is closed: one of the two is on the removed prison number.

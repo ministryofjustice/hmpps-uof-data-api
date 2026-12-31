@@ -10,6 +10,7 @@ import org.mockito.kotlin.verify
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+import org.springframework.transaction.support.TransactionTemplate
 import software.amazon.awssdk.services.sns.model.MessageAttributeValue
 import software.amazon.awssdk.services.sns.model.PublishRequest
 import software.amazon.awssdk.services.sqs.model.PurgeQueueRequest
@@ -21,6 +22,8 @@ import uk.gov.justice.hmpps.sqs.HmppsQueueService
 import uk.gov.justice.hmpps.sqs.MissingQueueException
 import uk.gov.justice.hmpps.sqs.countAllMessagesOnQueue
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
 
@@ -29,6 +32,9 @@ class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
 
   @Autowired
   private lateinit var jdbcTemplate: JdbcTemplate
+
+  @Autowired
+  private lateinit var transactionTemplate: TransactionTemplate
 
   @MockitoSpyBean
   private lateinit var prisonerMergeService: PrisonerMergeService
@@ -194,6 +200,37 @@ class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
   }
 
   @Test
+  fun `closes the older draft when a new one is being started as the merge runs`() {
+    val olderDraft = insertReport(offenderNo = REMOVED, status = "IN_PROGRESS")
+
+    val (newDraft, merge) = transactionTemplate.execute {
+      val newDraft = insertReport(offenderNo = RETAINED, status = "IN_PROGRESS")
+      newDraft to startMergeAndWaitUntilBlocked()
+    }!!
+    merge.get(10, TimeUnit.SECONDS)
+
+    assertThat(isDeleted(olderDraft)).isTrue()
+    assertThat(isDeleted(newDraft)).isFalse()
+    assertThat(offenderNoOf(olderDraft)).isEqualTo(RETAINED)
+  }
+
+  @Test
+  fun `waits for a report that has been selected for update to be changed`() {
+    val report = insertReport(offenderNo = REMOVED)
+
+    val merge = transactionTemplate.execute {
+      jdbcTemplate.queryForObject("SELECT status FROM report WHERE id = ? FOR UPDATE", String::class.java, report)
+      startMergeAndWaitUntilBlocked().also {
+        jdbcTemplate.update("UPDATE report SET status = 'COMPLETE' WHERE id = ?", report)
+      }
+    }!!
+    merge.get(10, TimeUnit.SECONDS)
+
+    assertThat(offenderNoOf(report)).isEqualTo(RETAINED)
+    assertThat(jdbcTemplate.queryForObject("SELECT status FROM report WHERE id = ?", String::class.java, report)).isEqualTo("COMPLETE")
+  }
+
+  @Test
   fun `changes nothing when there are no reports for the removed prison number`() {
     val untouched = insertReport(offenderNo = OTHER)
 
@@ -262,6 +299,18 @@ class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
 
     awaitOneMessageOnDlq()
     verify(prisonerMergeService, never()).merge(any(), any())
+  }
+
+  private fun startMergeAndWaitUntilBlocked(): CompletableFuture<Int> {
+    val merge = CompletableFuture.supplyAsync { prisonerMergeService.merge(REMOVED, RETAINED) }
+    await().atMost(Duration.ofSeconds(5)).untilAsserted {
+      val waiting = jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM pg_locks WHERE relation = 'report'::regclass AND NOT granted",
+        Int::class.java,
+      )
+      assertThat(waiting).isEqualTo(1)
+    }
+    return merge
   }
 
   private fun awaitOneMessageOnDlq() {
