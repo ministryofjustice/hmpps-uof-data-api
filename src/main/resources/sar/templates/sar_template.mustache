@@ -91,7 +91,7 @@
         <br>
            {{#incidentDetails}}
            <table class="summary-list">
-               <tr><td>Location</td><td>{{#incidentLocationId}}{{ getLocationNameByDpsId . }}{{/incidentLocationId}}{{^incidentLocationId}}{{ getLocationNameByNomisId locationId }}{{/incidentLocationId}}</td></tr>
+               <tr><td>Location</td><td>{{#incidentLocationId}}{{ getLocationNameByDpsId . }}{{/incidentLocationId}}{{^incidentLocationId}}{{ optionalValue incidentLocationId }}{{/incidentLocationId}}</td></tr>
                <tr><td>Planned use of force</td><td>{{ convertBoolean plannedUseOfForce }}</td></tr>
                <tr><td>Authorised by</td><td>{{ optionalValue authorisedBy }}</td></tr>
                <tr>
