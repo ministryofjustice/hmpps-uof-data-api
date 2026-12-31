@@ -10,6 +10,7 @@ import org.mockito.kotlin.verify
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+import org.springframework.transaction.support.TransactionTemplate
 import software.amazon.awssdk.services.sns.model.MessageAttributeValue
 import software.amazon.awssdk.services.sns.model.PublishRequest
 import software.amazon.awssdk.services.sqs.model.PurgeQueueRequest
@@ -21,6 +22,8 @@ import uk.gov.justice.hmpps.sqs.HmppsQueueService
 import uk.gov.justice.hmpps.sqs.MissingQueueException
 import uk.gov.justice.hmpps.sqs.countAllMessagesOnQueue
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
 
@@ -29,6 +32,9 @@ class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
 
   @Autowired
   private lateinit var jdbcTemplate: JdbcTemplate
+
+  @Autowired
+  private lateinit var transactionTemplate: TransactionTemplate
 
   @MockitoSpyBean
   private lateinit var prisonerMergeService: PrisonerMergeService
@@ -83,6 +89,145 @@ class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
     }
     assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM report WHERE updated_date IS NULL AND offender_no = ?", Int::class.java, RETAINED)).isZero()
     await().atMost(Duration.ofSeconds(10)).untilAsserted { assertQueuesEmpty() }
+  }
+
+  @Test
+  fun `closes a user's older report in progress so that they have one for the retained prison number`() {
+    val olderDraft = insertReport(offenderNo = RETAINED, status = "IN_PROGRESS")
+    val newerDraft = insertReport(offenderNo = REMOVED, status = "IN_PROGRESS")
+    val otherUsersDraft = insertReport(offenderNo = REMOVED, status = "IN_PROGRESS", userId = "USER_2")
+
+    publishMergeEvent(retained = RETAINED, removed = REMOVED)
+
+    await().atMost(Duration.ofSeconds(10)).untilAsserted {
+      assertThat(offenderNoOf(newerDraft)).isEqualTo(RETAINED)
+      assertQueuesEmpty()
+    }
+    assertThat(isDeleted(olderDraft)).isTrue()
+    assertThat(isDeleted(newerDraft)).isFalse()
+    assertThat(isDeleted(otherUsersDraft)).isFalse()
+    assertThat(offenderNoOf(otherUsersDraft)).isEqualTo(RETAINED)
+
+    val closedLogs = jdbcTemplate.queryForList(
+      "SELECT report_id, username, details->>'reason' AS reason FROM report_log WHERE action = 'REPORT_DELETED'",
+    )
+    assertThat(closedLogs).hasSize(1)
+    assertThat((closedLogs[0]["report_id"] as Number).toLong()).isEqualTo(olderDraft)
+    assertThat(closedLogs[0]["username"]).isEqualTo("UOF_DATA_API")
+    assertThat(closedLogs[0]["reason"]).isEqualTo("OLDER_DRAFT_CLOSED")
+  }
+
+  @Test
+  fun `closes a report in progress that a later report for either prison number hides`() {
+    val draft = insertReport(offenderNo = REMOVED, status = "IN_PROGRESS")
+    val laterReport = insertReport(offenderNo = RETAINED)
+
+    publishMergeEvent(retained = RETAINED, removed = REMOVED)
+
+    await().atMost(Duration.ofSeconds(10)).untilAsserted {
+      assertThat(offenderNoOf(draft)).isEqualTo(RETAINED)
+      assertQueuesEmpty()
+    }
+    assertThat(isDeleted(draft)).isTrue()
+    assertThat(isDeleted(laterReport)).isFalse()
+
+    // Closed before it is moved, so that the move cannot leave two reports in progress for the user and prisoner
+    val actions = jdbcTemplate.queryForList("SELECT action FROM report_log WHERE report_id = ? ORDER BY id", String::class.java, draft)
+    assertThat(actions).containsExactly("REPORT_DELETED", "REPORT_MODIFIED")
+  }
+
+  @Test
+  fun `closes a report in progress that a later deleted report hides`() {
+    val draft = insertReport(offenderNo = REMOVED, status = "IN_PROGRESS")
+    val laterDeletedDraft = insertReport(offenderNo = RETAINED, status = "IN_PROGRESS", deleted = true)
+
+    publishMergeEvent(retained = RETAINED, removed = REMOVED)
+
+    await().atMost(Duration.ofSeconds(10)).untilAsserted {
+      assertThat(offenderNoOf(draft)).isEqualTo(RETAINED)
+      assertQueuesEmpty()
+    }
+    assertThat(isDeleted(draft)).isTrue()
+    assertThat(deletedLogCount(draft)).isEqualTo(1)
+    assertThat(deletedLogCount(laterDeletedDraft)).isZero()
+  }
+
+  @Test
+  fun `leaves a report that is already deleted as it is`() {
+    val deletedDraft = insertReport(offenderNo = REMOVED, status = "IN_PROGRESS", deleted = true)
+    val deletedAt = deletedAt(deletedDraft)
+    insertReport(offenderNo = RETAINED)
+
+    publishMergeEvent(retained = RETAINED, removed = REMOVED)
+
+    await().atMost(Duration.ofSeconds(10)).untilAsserted {
+      assertThat(offenderNoOf(deletedDraft)).isEqualTo(RETAINED)
+      assertQueuesEmpty()
+    }
+    assertThat(deletedAt(deletedDraft)).isEqualTo(deletedAt)
+    assertThat(deletedLogCount(deletedDraft)).isZero()
+  }
+
+  @Test
+  fun `does not close drafts for the retained prison number that the merge does not bring together`() {
+    val draft = insertReport(offenderNo = RETAINED, status = "IN_PROGRESS")
+    insertReport(offenderNo = RETAINED)
+
+    publishMergeEvent(retained = RETAINED, removed = REMOVED)
+
+    await().atMost(Duration.ofSeconds(10)).untilAsserted {
+      verify(prisonerMergeService).merge(REMOVED, RETAINED)
+      assertQueuesEmpty()
+    }
+    assertThat(isDeleted(draft)).isFalse()
+    assertThat(reportLogCount()).isZero()
+  }
+
+  @Test
+  fun `keeps a report in progress when nothing later exists for the user`() {
+    val earlierReport = insertReport(offenderNo = RETAINED)
+    val draft = insertReport(offenderNo = REMOVED, status = "IN_PROGRESS")
+
+    publishMergeEvent(retained = RETAINED, removed = REMOVED)
+
+    await().atMost(Duration.ofSeconds(10)).untilAsserted {
+      assertThat(offenderNoOf(draft)).isEqualTo(RETAINED)
+      assertQueuesEmpty()
+    }
+    assertThat(isDeleted(draft)).isFalse()
+    assertThat(isDeleted(earlierReport)).isFalse()
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM report_log WHERE action = 'REPORT_DELETED'", Int::class.java)).isZero()
+  }
+
+  @Test
+  fun `closes the older draft when a new one is being started as the merge runs`() {
+    val olderDraft = insertReport(offenderNo = REMOVED, status = "IN_PROGRESS")
+
+    val (newDraft, merge) = transactionTemplate.execute {
+      val newDraft = insertReport(offenderNo = RETAINED, status = "IN_PROGRESS")
+      newDraft to startMergeAndWaitUntilBlocked()
+    }!!
+    merge.get(10, TimeUnit.SECONDS)
+
+    assertThat(isDeleted(olderDraft)).isTrue()
+    assertThat(isDeleted(newDraft)).isFalse()
+    assertThat(offenderNoOf(olderDraft)).isEqualTo(RETAINED)
+  }
+
+  @Test
+  fun `waits for a report that has been selected for update to be changed`() {
+    val report = insertReport(offenderNo = REMOVED)
+
+    val merge = transactionTemplate.execute {
+      jdbcTemplate.queryForObject("SELECT status FROM report WHERE id = ? FOR UPDATE", String::class.java, report)
+      startMergeAndWaitUntilBlocked().also {
+        jdbcTemplate.update("UPDATE report SET status = 'COMPLETE' WHERE id = ?", report)
+      }
+    }!!
+    merge.get(10, TimeUnit.SECONDS)
+
+    assertThat(offenderNoOf(report)).isEqualTo(RETAINED)
+    assertThat(jdbcTemplate.queryForObject("SELECT status FROM report WHERE id = ?", String::class.java, report)).isEqualTo("COMPLETE")
   }
 
   @Test
@@ -156,6 +301,18 @@ class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
     verify(prisonerMergeService, never()).merge(any(), any())
   }
 
+  private fun startMergeAndWaitUntilBlocked(): CompletableFuture<Int> {
+    val merge = CompletableFuture.supplyAsync { prisonerMergeService.merge(REMOVED, RETAINED) }
+    await().atMost(Duration.ofSeconds(5)).untilAsserted {
+      val waiting = jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM pg_locks WHERE relation = 'report'::regclass AND NOT granted",
+        Int::class.java,
+      )
+      assertThat(waiting).isEqualTo(1)
+    }
+    return merge
+  }
+
   private fun awaitOneMessageOnDlq() {
     await().atMost(Duration.ofSeconds(20)).untilAsserted {
       assertThat(prisonerEventQueue.sqsDlqClient!!.countAllMessagesOnQueue(prisonerEventQueue.dlqUrl!!).get()).isEqualTo(1)
@@ -164,15 +321,32 @@ class PrisonerMergeListenerIntTest : IntegrationTestBaseWithPostgres() {
 
   private fun reportLogCount(): Int = jdbcTemplate.queryForObject("SELECT count(*) FROM report_log", Int::class.java)!!
 
-  private fun insertReport(offenderNo: String, deleted: Boolean = false): Long = jdbcTemplate.queryForObject(
+  private fun insertReport(
+    offenderNo: String,
+    deleted: Boolean = false,
+    status: String = "SUBMITTED",
+    userId: String = "USER_1",
+  ): Long = jdbcTemplate.queryForObject(
     """
     INSERT INTO report (form_response, user_id, booking_id, status, offender_no, reporter_name, incident_date, agency_id, deleted)
-    VALUES ('{}'::jsonb, 'USER_1', 1234, 'SUBMITTED', ?, 'Reporter Name', now(), 'MDI', ${if (deleted) "now()" else "NULL"})
+    VALUES ('{}'::jsonb, ?, 1234, ?, ?, 'Reporter Name', now(), 'MDI', ${if (deleted) "now()" else "NULL"})
     RETURNING id
     """.trimIndent(),
     Long::class.java,
+    userId,
+    status,
     offenderNo,
   )!!
+
+  private fun deletedAt(reportId: Long): Any? = jdbcTemplate.queryForObject("SELECT deleted FROM report WHERE id = ?", Any::class.java, reportId)
+
+  private fun deletedLogCount(reportId: Long): Int = jdbcTemplate.queryForObject(
+    "SELECT count(*) FROM report_log WHERE report_id = ? AND action = 'REPORT_DELETED'",
+    Int::class.java,
+    reportId,
+  )!!
+
+  private fun isDeleted(reportId: Long): Boolean = jdbcTemplate.queryForObject("SELECT deleted IS NOT NULL FROM report WHERE id = ?", Boolean::class.java, reportId)!!
 
   private fun offenderNoOf(reportId: Long): String = jdbcTemplate.queryForObject("SELECT offender_no FROM report WHERE id = ?", String::class.java, reportId)!!
 

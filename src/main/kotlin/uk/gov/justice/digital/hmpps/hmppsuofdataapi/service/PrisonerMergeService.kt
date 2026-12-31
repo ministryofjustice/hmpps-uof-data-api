@@ -11,6 +11,12 @@ import uk.gov.justice.digital.hmpps.hmppsuofdataapi.SYSTEM_USERNAME
  *
  * The Use of Force schema is owned by the use-of-force UI (knex migrations), so this writes with plain SQL
  * rather than JPA entities. Each report changed gets a report_log entry, as the UI does for its own changes.
+ *
+ * A user carries on with their latest report for a prisoner, so after a merge each user can have only one report in
+ * progress for the retained prison number. Before the move, any report in progress that would not be the user's
+ * latest is closed: marked as deleted and logged, as the UI does when it closes an older draft.
+ *
+ * Changes to reports wait while this runs, so a report started between the close and the move cannot be missed.
  */
 @Service
 class PrisonerMergeService(
@@ -23,6 +29,45 @@ class PrisonerMergeService(
       log.warn("Ignoring merge where the removed and retained prison numbers are the same: {}", retainedPrisonerNumber)
       return 0
     }
+
+    val params = mapOf(
+      "removed" to removedPrisonerNumber,
+      "retained" to retainedPrisonerNumber,
+      "username" to SYSTEM_USERNAME,
+    )
+
+    // Waits for changes already under way, then holds back new ones, but not reads, until the merge is committed.
+    // EXCLUSIVE rather than SHARE ROW EXCLUSIVE because the UI selects a report FOR UPDATE before changing it: with the
+    // weaker lock, each could end up waiting for the other. If the lock is not free in time the message is retried.
+    jdbcTemplate.jdbcTemplate.execute("SET LOCAL lock_timeout = '10s'")
+    jdbcTemplate.jdbcTemplate.execute("LOCK TABLE report IN EXCLUSIVE MODE")
+
+    // Deleted reports count when finding the latest, as they do in the UI. Only a draft that the merge brings together
+    // with a later report is closed: one of the two is on the removed prison number.
+    val draftsClosed = jdbcTemplate.update(
+      """
+      WITH closed AS (
+        UPDATE report r
+           SET deleted = now()
+         WHERE r.offender_no IN (:removed, :retained)
+           AND r.status = 'IN_PROGRESS'
+           AND r.deleted IS NULL
+           AND EXISTS (
+                 SELECT 1
+                   FROM report later
+                  WHERE later.user_id = r.user_id
+                    AND later.offender_no IN (:removed, :retained)
+                    AND later.id > r.id
+                    AND :removed IN (r.offender_no, later.offender_no)
+               )
+        RETURNING r.id
+      )
+      INSERT INTO report_log (username, report_id, action, details, timestamp)
+      SELECT :username, id, 'REPORT_DELETED', jsonb_build_object('reason', 'OLDER_DRAFT_CLOSED'), now()
+        FROM closed
+      """.trimIndent(),
+      params,
+    )
 
     val reportsMoved = jdbcTemplate.update(
       """
@@ -45,18 +90,15 @@ class PrisonerMergeService(
            , now()
         FROM moved
       """.trimIndent(),
-      mapOf(
-        "removed" to removedPrisonerNumber,
-        "retained" to retainedPrisonerNumber,
-        "username" to SYSTEM_USERNAME,
-      ),
+      params,
     )
 
     log.info(
-      "Prisoner merge {} -> {}: {} report(s) moved",
+      "Prisoner merge {} -> {}: {} report(s) moved, {} older draft(s) closed",
       removedPrisonerNumber,
       retainedPrisonerNumber,
       reportsMoved,
+      draftsClosed,
     )
     return reportsMoved
   }
